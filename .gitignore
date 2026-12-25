@@ -1,0 +1,23 @@
+node_modules/
+.expo/
+dist/
+expo-env.d.ts
+*.tsbuildinfo
+.DS_Store
+npm-debug.*
+
+# keys and local settings
+.env*
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+
+# made by expo prebuild
+/ios
+/android
+
+# made by the tools
+/shots

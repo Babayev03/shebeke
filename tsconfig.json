@@ -1,0 +1,5 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": { "strict": true, "allowImportingTsExtensions": true, "noEmit": true, "types": ["@webgpu/types", "react-native", "node"] },
+  "exclude": ["tools", "node_modules"]
+}

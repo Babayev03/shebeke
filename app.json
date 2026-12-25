@@ -1,0 +1,40 @@
+{
+  "expo": {
+    "name": "Shebeke",
+    "slug": "shebeke",
+    "scheme": "shebeke",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0d0806",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "dev.babayev.shebeke",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "dev.babayev.shebeke"
+    },
+    "plugins": [
+      "react-native-webgpu",
+      "expo-font",
+      "expo-asset",
+      ["expo-audio", { "microphonePermission": false }],
+      ["expo-sensors", { "motionPermission": "Shebeke moves the sunlight when you tip the phone." }],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0d0806"
+        }
+      ]
+    ],
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "name": "Shebeke",
+      "backgroundColor": "#0d0806"
+    }
+  }
+}
