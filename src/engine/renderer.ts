@@ -1,10 +1,11 @@
 import { VERTEX_FLOATS, type Mesh } from './glass.ts';
-import { air, dust, finish, hall, lightMap, shrink, smooth_, widen, windows } from './shaders.ts';
+import { air, dust, edges as smoothEdges, finish, grain, hall, lightMap, shrink, smooth_, widen, windows } from './shaders.ts';
 import { PIECE_FLOATS, UNIFORM_FLOATS, type Sim } from './sim.ts';
 
 const HDR: GPUTextureFormat = 'rgba16float';
 const DEPTH: GPUTextureFormat = 'depth32float';
-const MAP = [1536, 672], LEVELS = 8, SOFT = 5, DUST = 260;
+const PLAIN: GPUTextureFormat = 'rgba8unorm';
+const MAP = [1536, 672], LEVELS = 8, SOFT = 5, DUST = 260, GRAIN = 1024;
 
 // Spelled out because GPUShaderStage and friends are not global on every platform.
 const VERTEX = 1, FRAGMENT = 2;
@@ -13,11 +14,12 @@ const COPY_DST = 8, INDEX = 16, VERTICES = 32, UNIFORM = 64, STORAGE = 128;
 
 interface Targets {
   size: string; all: GPUTexture[];
-  msaa: GPUTextureView; depth: GPUTextureView; scene: GPUTextureView; rough: GPUTextureView; beams: GPUTextureView; soft: GPUTextureView[];
-  smooth: GPUBindGroup; down: GPUBindGroup[]; up: GPUBindGroup[]; finish: GPUBindGroup;
+  msaa?: GPUTextureView; depth: GPUTextureView; scene: GPUTextureView; rough: GPUTextureView; beams: GPUTextureView; soft: GPUTextureView[];
+  smooth: GPUBindGroup; down: GPUBindGroup[]; up: GPUBindGroup[]; finish: GPUBindGroup; plain?: GPUTextureView; edges?: GPUBindGroup;
 }
 
-export async function createRenderer(device: GPUDevice, format: GPUTextureFormat, mesh: Mesh) {
+/** With 4 samples the chip smooths the edges while it draws, with 1 an extra step does it afterwards. */
+export async function createRenderer(device: GPUDevice, format: GPUTextureFormat, mesh: Mesh, samples: 1 | 4 = 4) {
   const filled = (data: Float32Array | Uint32Array, usage: number) => {
     const b = device.createBuffer({ size: data.byteLength, usage: usage | COPY_DST });
     device.queue.writeBuffer(b, 0, data as Float32Array<ArrayBuffer>);
@@ -47,7 +49,8 @@ export async function createRenderer(device: GPUDevice, format: GPUTextureFormat
     device.createBindGroup({ layout, entries: Object.entries(r).map(([binding, resource]) => ({ binding: Number(binding), resource })) });
   const U = { buffer: uniform }, S = { buffer: pieces };
 
-  const layoutOf = (l: GPUBindGroupLayout) => device.createPipelineLayout({ bindGroupLayouts: [l] });
+  const noisy = group(tex(0), smp(1));
+  const layoutOf = (l: GPUBindGroupLayout) => device.createPipelineLayout({ bindGroupLayouts: [l, noisy] });
   const buffers: GPUVertexBufferLayout[] = [{
     arrayStride: VERTEX_FLOATS * 4,
     attributes: ([[0, 'float32x3'], [3, 'float32x3'], [6, 'float32'], [7, 'float32'], [8, 'float32x2']] as const).map(([at, f], shaderLocation) => ({ offset: at * 4, format: f, shaderLocation })),
@@ -58,15 +61,25 @@ export async function createRenderer(device: GPUDevice, format: GPUTextureFormat
   };
   const mix: GPUBlendState = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
   const add: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
-  const solid = (depthWriteEnabled: boolean): Partial<GPURenderPipelineDescriptor> => ({ depthStencil: { format: DEPTH, depthWriteEnabled, depthCompare: 'less' }, multisample: { count: 4 } });
+  const solid = (depthWriteEnabled: boolean): Partial<GPURenderPipelineDescriptor> => ({ depthStencil: { format: DEPTH, depthWriteEnabled, depthCompare: 'less' }, multisample: { count: samples } });
 
-  const [mapP, windowsP, hallP, dustP, airP, smoothP, shrinkP, widenP, finishP] = await Promise.all([
+  const [mapP, windowsP, hallP, dustP, airP, smoothP, shrinkP, widenP, finishP, edgesP] = await Promise.all([
     pipe(lightMap, L.map, HDR, {}, undefined, true),
     pipe(windows, L.windows, HDR, { ...solid(true), primitive: { cullMode: 'back' } }, undefined, true),
     pipe(hall, L.room, HDR, solid(false)),
     pipe(dust, L.room, HDR, { ...solid(false), primitive: { topology: 'triangle-strip' } }, add),
-    pipe(air, L.room, HDR), pipe(smooth_, L.post, HDR), pipe(shrink, L.post, HDR), pipe(widen, L.post, HDR, {}, mix), pipe(finish, L.finish, format),
+    pipe(air, L.room, HDR), pipe(smooth_, L.post, HDR), pipe(shrink, L.post, HDR), pipe(widen, L.post, HDR, {}, mix), pipe(finish, L.finish, samples > 1 ? format : PLAIN), samples > 1 ? undefined : pipe(smoothEdges, L.post, format),
   ]);
+
+  const noise = device.createTexture({ size: [GRAIN, GRAIN], format: HDR, usage: TARGET | SAMPLED });
+  const gNoise = bind(noisy, { 0: noise.createView(), 1: device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' }) });
+  {
+    const module = device.createShaderModule({ code: grain }), enc = device.createCommandEncoder();
+    const once = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: HDR }] } });
+    const p = enc.beginRenderPass({ colorAttachments: [{ view: noise.createView(), loadOp: 'clear', storeOp: 'store' }] });
+    p.setPipeline(once); p.draw(3); p.end();
+    device.queue.submit([enc.finish()]);
+  }
 
   const gMap = bind(L.map, { 0: U, 1: S });
   const gRoom = bind(L.room, { 0: U, 2: map.createView(), 3: samp });
@@ -85,11 +98,11 @@ export async function createRenderer(device: GPUDevice, format: GPUTextureFormat
       return x.createView();
     };
     const post = (src: GPUTextureView) => bind(L.post, { 0: U, 1: samp, 2: src });
-    const scene = make(1), rough = make(4), beams = make(4), soft = Array.from({ length: SOFT }, (_, i) => make(2 ** (i + 1)));
+    const scene = make(1), rough = make(4), beams = make(4), soft = Array.from({ length: SOFT }, (_, i) => make(2 ** (i + 1))), plain = samples > 1 ? undefined : make(1, PLAIN);
     t = {
-      size, all, msaa: make(1, HDR, 4), depth: make(1, DEPTH, 4), scene, rough, beams, soft,
+      size, all, msaa: samples > 1 ? make(1, HDR, samples) : undefined, depth: make(1, DEPTH, samples), scene, rough, beams, soft,
       smooth: post(rough), down: soft.map((_, i) => post(i ? soft[i - 1] : scene)), up: soft.slice(1).map(post),
-      finish: bind(L.finish, { 0: U, 1: samp, 2: scene, 3: beams, 4: soft[0] }),
+      finish: bind(L.finish, { 0: U, 1: samp, 2: scene, 3: beams, 4: soft[0] }), plain, edges: plain && post(plain),
     };
     return t;
   };
@@ -102,21 +115,22 @@ export async function createRenderer(device: GPUDevice, format: GPUTextureFormat
       device.queue.writeBuffer(pieces, 0, sim.data as Float32Array<ArrayBuffer>);
 
       const enc = device.createCommandEncoder();
-      const cover = (view: GPUTextureView, pipeline: GPURenderPipeline, g: GPUBindGroup, loadOp: GPULoadOp = 'clear') => {
-        const p = enc.beginRenderPass({ colorAttachments: [{ view, loadOp, storeOp: 'store' }] });
-        p.setPipeline(pipeline); p.setBindGroup(0, g); p.draw(3); p.end();
+      const cover = (label: string, view: GPUTextureView, pipeline: GPURenderPipeline, g: GPUBindGroup, loadOp: GPULoadOp = 'clear') => {
+        const p = enc.beginRenderPass({ label, colorAttachments: [{ view, loadOp, storeOp: 'store' }] });
+        p.setPipeline(pipeline); p.setBindGroup(0, g); p.setBindGroup(1, gNoise); p.draw(3); p.end();
       };
       const glass = (p: GPURenderPassEncoder, pipeline: GPURenderPipeline, g: GPUBindGroup) => {
-        p.setPipeline(pipeline); p.setBindGroup(0, g); p.setVertexBuffer(0, vertices); p.setIndexBuffer(indices, 'uint32'); p.drawIndexed(mesh.indices.length);
+        p.setPipeline(pipeline); p.setBindGroup(0, g); p.setBindGroup(1, gNoise); p.setVertexBuffer(0, vertices); p.setIndexBuffer(indices, 'uint32'); p.drawIndexed(mesh.indices.length);
       };
 
-      const m = enc.beginRenderPass({ colorAttachments: [{ view: level[0], loadOp: 'clear', storeOp: 'store' }] });
+      const m = enc.beginRenderPass({ label: 'map', colorAttachments: [{ view: level[0], loadOp: 'clear', storeOp: 'store' }] });
       glass(m, mapP, gMap);
       m.end();
-      for (let i = 1; i < LEVELS; i++) cover(level[i], shrinkP, gLevel[i - 1]);
+      for (let i = 1; i < LEVELS; i++) cover('levels', level[i], shrinkP, gLevel[i - 1]);
 
       const p = enc.beginRenderPass({
-        colorAttachments: [{ view: r.msaa, resolveTarget: r.scene, loadOp: 'clear', storeOp: 'discard' }],
+        label: 'scene',
+        colorAttachments: [r.msaa ? { view: r.msaa, resolveTarget: r.scene, loadOp: 'clear', storeOp: 'discard' } : { view: r.scene, loadOp: 'clear', storeOp: 'store' }],
         depthStencilAttachment: { view: r.depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
       });
       glass(p, windowsP, gWindows);
@@ -125,11 +139,12 @@ export async function createRenderer(device: GPUDevice, format: GPUTextureFormat
       p.setPipeline(dustP); p.draw(4, DUST);
       p.end();
 
-      cover(r.rough, airP, gRoom);
-      cover(r.beams, smoothP, r.smooth);
-      r.soft.forEach((v, i) => cover(v, shrinkP, r.down[i]));
-      for (let i = SOFT - 2; i >= 0; i--) cover(r.soft[i], widenP, r.up[i], 'load');
-      cover(target, finishP, r.finish);
+      cover('air', r.rough, airP, gRoom);
+      cover('smooth', r.beams, smoothP, r.smooth);
+      r.soft.forEach((v, i) => cover('bloom', v, shrinkP, r.down[i]));
+      for (let i = SOFT - 2; i >= 0; i--) cover('bloom', r.soft[i], widenP, r.up[i], 'load');
+      cover('finish', r.plain ?? target, finishP, r.finish);
+      if (edgesP && r.edges) cover('edges', target, edgesP, r.edges);
       device.queue.submit([enc.finish()]);
     },
     destroy() { t?.all.forEach((x) => x.destroy()); device.destroy(); },

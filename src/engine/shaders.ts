@@ -19,12 +19,14 @@ const SUN = vec3f(1.0, 0.86, 0.68);
 const DUSK = vec3f(0.42, 0.56, 0.78);
 
 fn hash(p: vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.1130)); let r = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x * 7.31); }
-fn noise(p: vec2f) -> f32 {
-  let i = floor(p); let f = fract(p); let w = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2f(1, 0)), w.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), w.x), w.y);
-}
+@group(1) @binding(0) var grain: texture_2d<f32>;
+@group(1) @binding(1) var again: sampler;
+/** Smooth noise, drawn once into a texture that repeats: [noise, its slope x, y, four layers of noise]. */
+fn noises(p: vec2f) -> vec4f { return textureSampleLevel(grain, again, p / 64.0, 0.0); }
+fn noise(p: vec2f) -> f32 { return noises(p).r; }
 /** Slope of a smooth noise: used to make surfaces uneven. */
-fn bump(p: vec2f) -> vec2f { let e = 0.12; let c = noise(p); return vec2f(noise(p + vec2f(e, 0)) - c, noise(p + vec2f(0, e)) - c) / e; }
+fn bump(p: vec2f) -> vec2f { return noises(p).gb; }
+fn fbm(p: vec2f) -> f32 { return noises(p).a; }
 /** Place on the light map, which holds the light that comes out of all windows. */
 fn onMap(p: vec2f) -> vec2f { return vec2f(p.x / 2.88 + 0.5, 0.5 - (p.y - 0.28) / 1.26); }
 fn seen(p: vec3f) -> vec4f {
@@ -37,6 +39,21 @@ fn onWall(at: vec2f) -> vec2f { let q = at / u.size.xy * 2.0 - 1.0; return vec2f
 const full = /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.9999, 1.0);
+}
+`;
+
+export const grain = /* wgsl */ `
+fn hash(q: vec2f) -> f32 { let p = q - floor(q / 64.0) * 64.0; let a = fract(p * vec2f(0.1031, 0.1130)); let r = a + dot(a, a.yx + 33.33); return fract((r.x + r.y) * r.x * 7.31); }
+fn noise(p: vec2f) -> f32 {
+  let i = floor(p); let f = fract(p); let w = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2f(1, 0)), w.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), w.x), w.y);
+}
+` + full + /* wgsl */ `
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let p = at.xy / 16.0; let e = 0.12; let c = noise(p);
+  // Whole steps between the layers, or the texture would not repeat without a seam.
+  let layers = c * 0.5 + noise(p * 2.0 + 7.0) * 0.28 + noise(p * 4.0 + 3.0) * 0.15 + noise(p * 8.0 + 1.0) * 0.07;
+  return vec4f(c, (noise(p + vec2f(e, 0)) - c) / e, (noise(p + vec2f(0, e)) - c) / e, layers);
 }
 `;
 
@@ -112,8 +129,6 @@ fn tilt(v: vec3f, a: vec2f) -> vec3f {
   var p = tilt(in.pos - o, k.lean) + o; p.z += k.lift;
   return V(seen(p), p, tilt(in.nor, k.lean), in.pos, in.rim, in.grain, i32(in.id + 0.5));
 }
-
-fn fbm(p: vec2f) -> f32 { return noise(p) * 0.5 + noise(p * 2.1 + 7.1) * 0.28 + noise(p * 4.3 + 3.7) * 0.15 + noise(p * 8.9 + 1.3) * 0.07; }
 
 /** The garden outside in the early sun: sky, crowns of trees, branches. The glass bends it out of shape. */
 fn outside(d: vec3f, p: vec2f, on: f32) -> vec3f {
@@ -305,9 +320,9 @@ fn ground(p: vec3f, d: vec3f) -> vec3f {
 
 /** Coloured sunlight in the air of the room, drawn small and smoothed afterwards. */
 export const air = common + full + room + /* wgsl */ `
-const N = 22;
+const N = 16;
 @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
-  let small = vec2f(textureDimensions(map)) * 0.0 + at.xy; let p = onWall(small * 4.0);
+  let p = onWall(at.xy * 4.0);
   let eye = vec3f(u.eye.xy, u.eye.z); let d = vec3f(p, 0.0) - eye;
   let end = select(1.0, (FLOOR - eye.y) / d.y, p.y < FLOOR); let start = 1.0 - DEEP / eye.z;
   if (end <= start) { return vec4f(0.0); }
@@ -381,5 +396,34 @@ export const finish = common + full + post + /* wgsl */ `
   let peak = max(col.r, max(col.g, col.b)); col = mix(col, vec3f(peak), 0.22 * smoothstep(1.5, 8.0, peak)) * 0.92;
   col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), vec3f(0), vec3f(1));
   return vec4f(pow(col, vec3f(1.0 / 2.2)) + (hash(at.xy + fract(u.size.w) * 60.0) - 0.5) / 150.0, 1.0);
+}
+`;
+
+/** Smooths the steps along edges in the finished picture (after FXAA by Timothy Lottes). For browsers: there, four samples for every pixel cost three times more. */
+export const edges = common + full + post + /* wgsl */ `
+fn bright(uv: vec2f) -> f32 { return dot(textureSampleLevel(src, smp, uv, 0.0).rgb, vec3f(0.299, 0.587, 0.114)); }
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let px = 1.0 / vec2f(textureDimensions(src)); let uv = at.xy * px; let mid = textureSampleLevel(src, smp, uv, 0.0); let m = dot(mid.rgb, vec3f(0.299, 0.587, 0.114));
+  let n = bright(uv - vec2f(0.0, px.y)); let s = bright(uv + vec2f(0.0, px.y)); let w = bright(uv - vec2f(px.x, 0.0)); let e = bright(uv + vec2f(px.x, 0.0));
+  let most = max(m, max(max(n, s), max(w, e))); let range = most - min(m, min(min(n, s), min(w, e)));
+  if (range < max(0.028, most * 0.1)) { return mid; }
+  let nw = bright(uv - px); let se = bright(uv + px); let ne = bright(uv + vec2f(px.x, -px.y)); let sw = bright(uv + vec2f(-px.x, px.y));
+  let flat_ = abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e) >= abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
+  let a = select(w, n, flat_); let b = select(e, s, flat_); let first = abs(a - m) >= abs(b - m);
+  let over = select(vec2f(px.x, 0.0), vec2f(0.0, px.y), flat_) * select(1.0, -1.0, first); let along = select(vec2f(0.0, px.y), vec2f(px.x, 0.0), flat_);
+  let border = (select(b, a, first) + m) * 0.5; let steep = max(abs(a - m), abs(b - m)) * 0.25;
+
+  // Walk along the edge in both directions until it ends.
+  let from_ = uv + over * 0.5; var back = 0.0; var ahead = 0.0; var db = 0.0; var da = 0.0; var stopB = false; var stopA = false; var step_ = 1.0;
+  for (var i = 0; i < 9; i++) {
+    if (!stopB) { back += step_; db = bright(from_ - along * back) - border; stopB = abs(db) >= steep; }
+    if (!stopA) { ahead += step_; da = bright(from_ + along * ahead) - border; stopA = abs(da) >= steep; }
+    if (stopA && stopB) { break; }
+    if (i > 3) { step_ = f32(i - 2); }
+  }
+  let near = select(da, db, back < ahead); var shift = 0.0;
+  if ((near < 0.0) != (m < border)) { shift = 0.5 - min(back, ahead) / (back + ahead); }
+  let blur = clamp(abs((2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0 - m) / range, 0.0, 1.0); let soft = blur * blur * (3.0 - 2.0 * blur);
+  return textureSampleLevel(src, smp, uv + over * max(shift, soft * soft * 0.6), 0.0);
 }
 `;

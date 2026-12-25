@@ -21,7 +21,7 @@ const device = await (await gpu.requestAdapter())!.requestDevice();
 let failed = false;
 device.addEventListener('uncapturederror', (e: any) => { failed = true; console.error(e.error.message.slice(0, 2500)); });
 const mesh = buildWindows();
-const renderer = await createRenderer(device, 'rgba8unorm', mesh);
+const renderer = await createRenderer(device, 'rgba8unorm', mesh, process.argv.includes('--browser') ? 1 : 4);
 console.log('pieces', mesh.pieces.length, 'triangles', mesh.indices.length / 3);
 
 const target = device.createTexture({ size: [w, h], format: 'rgba8unorm', usage: 16 | 1 });

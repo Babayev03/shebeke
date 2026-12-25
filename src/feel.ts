@@ -1,13 +1,12 @@
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
-import { Platform } from 'react-native';
 import type { Tap } from './engine/sim.ts';
 
 const { Light, Medium, Soft } = Haptics.ImpactFeedbackStyle;
 const VOICES = 3; // how often one sound can overlap itself
 const APART = 42; // ms between two sounds while light runs through the window
 
-/** Sound and vibration of the glass. */
+/** Sound and vibration of the glass. Browsers use feel.web.ts. */
 export function createFeel() {
   setAudioModeAsync({ playsInSilentMode: false, interruptionMode: 'mixWithOthers' }).catch(() => {});
   const voices = (source: number) => ({ next: 0, players: Array.from({ length: VOICES }, () => createAudioPlayer(source)) });
@@ -26,6 +25,6 @@ export function createFeel() {
     p.volume = (t.wave ? 0.28 : 0.75) * (0.8 + Math.random() * 0.2);
     p.seekTo(0).catch(() => {});
     p.play();
-    if (Platform.OS !== 'web') Haptics.impactAsync(t.wave ? Soft : t.on ? Medium : Light).catch(() => {});
+    Haptics.impactAsync(t.wave ? Soft : t.on ? Medium : Light).catch(() => {});
   };
 }

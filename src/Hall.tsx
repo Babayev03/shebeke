@@ -7,9 +7,10 @@ import { createRenderer } from './engine/renderer.ts';
 import type { Sim } from './engine/sim.ts';
 
 // Pixels per point. Slower devices slide down the list.
-const SHARPNESS = { phone: [2, 1.7, 1.4, 1.1], wide: [1.5, 1.25, 1, 0.8, 0.65, 0.5] };
+const SHARPNESS = { phone: [2, 1.7, 1.4, 1.1], wide: [2, 1.6, 1.3, 1, 0.8] };
 const WEB = Platform.OS === 'web';
-const HEAVY = 12; // ms from sending a frame to its end. Above this a browser cannot keep up with the screen.
+const HEAVY = 0.12; // the part of the frames a browser may miss because the graphics chip is still busy
+const AHEAD = 2; // frames a browser may have in work
 const REST = 60; // frames after a pause that are not judged: the graphics chip has to wake up first
 const FLOOR = 0.68; // below this part of the screen a finger moves the hall, above it touches the glass
 
@@ -33,7 +34,7 @@ export function Hall({ sim, mesh, wide, size, onReady, onError, onTouch, onSlide
       const device = await adapter.requestDevice();
       device.addEventListener('uncapturederror', (e) => console.error('[gpu]', e.error.message));
       const format = navigator.gpu.getPreferredCanvasFormat();
-      const renderer = await createRenderer(device, format, mesh);
+      const renderer = await createRenderer(device, format, mesh, WEB ? 1 : 4);
       const ctx = canvas.current?.getContext('webgpu');
       if (!alive || !ctx) { renderer.destroy(); return; }
       ctx.configure({ device, format, alphaMode: 'opaque' });
@@ -45,33 +46,37 @@ export function Hall({ sim, mesh, wide, size, onReady, onError, onTouch, onSlide
         return [Math.max(1, Math.round(w * dpr)), Math.max(1, Math.round(h * dpr))];
       };
       let level = 0, last = 0, spent = 0, count = 0, drawn = 0, slow = 0, rest = WEB ? 5 : REST;
-      let open = false, waiting = 0, waits: number[] = [];
+      let open = false, waiting = 0, missed = 0, before = 1, fixed = false;
 
       const judge = (dt: number) => {
-        if (dt > 0.2) { rest = REST; spent = count = slow = 0; waits = []; return; }
-        if (rest > 0) { rest--; waits = []; return; }
+        if (dt > 0.2) { rest = REST; spent = count = slow = missed = 0; return; }
+        if (rest > 0) { rest--; missed = 0; return; }
         spent += dt; count++;
-        if (count < (open ? 40 : 15)) return;
-        const middle = waits.sort((a, b) => a - b)[waits.length >> 1] ?? 0;
-        const heavy = WEB ? middle > HEAVY : spent / count > 0.0172;
-        const lower = heavy && level < levels.length - 1;
-        if (!open) {
+        if (count < (open ? 40 : 20)) return;
+        const miss = missed / (missed + count);
+        const heavy = WEB ? miss > HEAVY : spent / count > 0.0172;
+        const lower = heavy && !fixed && level < levels.length - 1;
+        // Fewer pixels do not help when something else slows the browser down. Then the sharp picture comes back.
+        if (WEB && heavy && level > 0 && miss > before * 0.85 && !fixed) { level--; fixed = true; }
+        else if (!open) {
           // A browser finds its sharpness behind the opening screen.
-          if (lower) level++; else { open = true; onReady(); }
+          if (lower) { level++; before = miss; }
         } else {
           // A new sharpness is visible as a small jump, so one hiccup is not enough: it must stay slow.
           // Unless it is really slow: then waiting is worse than the jump.
           slow = heavy ? slow + (spent / count > 0.03 ? 4 : 1) : 0;
-          if (slow >= 4 && lower) { level++; slow = 0; }
-          now.current.onSpeed?.(`${(count / spent).toFixed(1)} fps · ${levels[level]}${WEB ? ` · ${middle.toFixed(0)} ms` : ''}`);
+          if (slow >= 4 && lower) { level++; slow = 0; before = miss; }
+          now.current.onSpeed?.(`${(count / spent).toFixed(1)} fps · ${levels[level]}${WEB ? ` · ${Math.round(miss * 100)}% missed` : ''}`);
         }
-        spent = count = 0; waits = [];
+        if (!open && !(lower && !fixed)) { open = true; onReady(); }
+        spent = count = missed = 0;
       };
 
       const frame = (time: number) => {
         if (!alive) return;
-        // Browsers let unfinished frames pile up, and then everything arrives late and unevenly. Two are enough.
-        if (time - last < 12 || waiting >= 2) { nextFrame(frame); return; }
+        // Browsers let unfinished frames pile up, and then everything arrives late and unevenly.
+        if (time - last < 12) { nextFrame(frame); return; }
+        if (waiting >= AHEAD) { missed++; nextFrame(frame); return; }
         const dt = last ? (time - last) / 1000 : 1 / 60;
         last = time;
         judge(dt);
@@ -80,9 +85,8 @@ export function Hall({ sim, mesh, wide, size, onReady, onError, onTouch, onSlide
         sim.step(dt, w / h);
         renderer.frame(sim, ctx.getCurrentTexture().createView(), pw, ph);
         if (WEB) {
-          const sent = performance.now();
           waiting++;
-          device.queue.onSubmittedWorkDone().then(() => { waiting--; waits.push(performance.now() - sent); });
+          device.queue.onSubmittedWorkDone().then(() => { waiting--; });
         } else ctx.present();
         if (++drawn === 2 && !WEB) { open = true; onReady(); }
         nextFrame(frame);

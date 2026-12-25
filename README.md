@@ -26,7 +26,7 @@ npx expo run:ios --device
 npm run web                  # in a browser with WebGPU
 ```
 
-Tested on an iPhone 14 Pro and in Chromium. Android has not been tested yet; reports are welcome.
+Tested on an iPhone 14 Pro, in Safari and in Chromium. Android has not been tested yet; reports are welcome.
 
 ## How it works
 
@@ -45,6 +45,7 @@ These run on a computer, without a phone:
 
 ```bash
 node tools/shoot.ts shots --windows 0,1,2 --lit none,some,all    # pictures of the windows
+node tools/bench.ts                                              # how long one frame takes, at several sizes
 python3 tools/sounds.py recordings                               # cuts the glass sounds, see the credits
 ```
 
